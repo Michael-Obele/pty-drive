@@ -12,6 +12,7 @@ export interface Prompt {
   options: PromptOption[];
   cursorIndex: number | null;
   default?: boolean; // confirm only
+  survey?: boolean; // survey `?` prompts need double-CR on text submit (first CR swallowed)
 }
 
 export type SemanticAnswer = {
@@ -42,6 +43,10 @@ const CHECKBOX_RE = /(\[[ xX]\]|◯|⬤|✓)/;
 const CHECKED_RE = /(\[[xX]\]|⬤|✓)/;
 const HINT_RE = /(use (arrow|up.?down)|press enter|space.*toggle|toggle.*space|↑\/↓|↑↓)/i;
 const GUTTER_ONLY_RE = /^[│┃|├└┌┐┘─\s]*$/;
+const SURVEY_Q_RE = /^\s*\?\s+(\S.*)$/;
+const SURVEY_HELP_RE = /\[?Use arrows/i;
+const SURVEY_GT_RE = /^\s*>\s*(\S.*)$/;
+const SURVEY_CONFIRM_RE = /\[Y\/n\]|\[y\/N\]|\(y\/n\)|Yes\/No/i;
 
 function stripGutter(s: string): string {
   return s.trim().replace(/^[│┃|]\s*/, "").trim();
@@ -239,6 +244,67 @@ function textFrom(
   return { kind: "text", question: lines[questionIdx].trim(), options: [], cursorIndex: null };
 }
 
+// Survey prompts (gh/inquirer "? question" with "> option" rows or a bare
+// input row). Anchored on the LAST ? line; earlier ? lines are answered history.
+// Cursor position is deliberately ignored: lines() trims trailing blanks, so
+// the input line below a question is often absent from the screen array.
+function surveyFrom(lines: readonly string[]): Prompt | undefined {
+  let qIdx = -1;
+  let question = "";
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const m = lines[i].match(SURVEY_Q_RE);
+    if (m) {
+      qIdx = i;
+      question = m[1].trim().replace(/\s+\[Use arrows.*$/, "").trim();
+      break;
+    }
+  }
+  if (qIdx < 0) return undefined;
+  // Bracketed y/n questions are confirm prompts, handled by confirmFrom.
+  if (SURVEY_CONFIRM_RE.test(question)) return undefined;
+
+  const scope: string[] = [];
+  for (let i = qIdx + 1; i < lines.length; i++) {
+    const line = lines[i];
+    if (line.trim() === "" || isBlankish(line) || SURVEY_HELP_RE.test(line)) break;
+    scope.push(line);
+  }
+
+  const options: PromptOption[] = [];
+  let cursorIndex: number | null = null;
+  for (let k = 0; k < scope.length; k++) {
+    const line = scope[k];
+    const gt = line.match(SURVEY_GT_RE);
+    const indented = /^\s+\S/.test(line);
+    if (!gt && !(indented && (k === 0 || options.length > 0))) break;
+    if (gt) {
+      if (cursorIndex !== null) return undefined;
+      cursorIndex = options.length;
+    }
+    const label = (gt ? gt[1] : line.trim()).trim();
+    if (!label) break;
+    options.push({ index: options.length, label, selected: !!gt });
+    if (options.length > MAX_OPTIONS) return undefined;
+  }
+
+  if (options.length >= 2) {
+    if (cursorIndex === null) return undefined;
+    return { kind: "select", question, options, cursorIndex, survey: true };
+  }
+
+  if (options.length === 0) {
+    // Survey Input: question is the final non-blank line of the whole screen.
+    for (let i = lines.length - 1; i >= 0; i--) {
+      if (lines[i].trim() !== "" && !isBlankish(lines[i])) {
+        return i === qIdx
+          ? { kind: "text", question, options: [], cursorIndex: null, survey: true }
+          : undefined;
+      }
+    }
+  }
+  return undefined;
+}
+
 // Clack prompts anchor on the last active ◆ header; prior answered prompts
 // stay on screen as ◇ header + │ answer and must be ignored.
 function clackFrom(
@@ -350,6 +416,7 @@ export function detectPrompt(
   // prompt near the bottom is still detected.
   return (
     clackFrom(lines, cursor) ??
+    surveyFrom(lines) ??
     confirmFrom(lines) ??
     multiselectFrom(lines) ??
     toggleHintFrom(lines) ??
@@ -419,5 +486,7 @@ export function translateSemantic(prompt: Prompt, answer: SemanticAnswer): Trans
   }
 
   if (prompt.kind !== "text") return fail("no-prompt", "answerText requires a text prompt");
-  return { ok: true, bytes: answer.answerText + ENTER };
+  // Survey Input swallows the first control byte after typing; send CR twice so
+  // semantic answerText submits on the first try.
+  return { ok: true, bytes: answer.answerText + ENTER + (prompt.survey ? ENTER : "") };
 }

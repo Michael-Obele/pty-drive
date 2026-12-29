@@ -59,7 +59,7 @@ Clean up:
 
 ## 3. Semantic answers
 
-`prompt.kind` is `select`, `multiselect`, `confirm`, `text`, or `unknown`. The server translates semantic modes into keystrokes:
+`prompt.kind` is `select`, `multiselect`, `confirm`, `text`, or `unknown`; clack ◆ and survey `?`-style (`gh`) select/text prompts are detected. The server translates semantic modes into keystrokes:
 
 | Mode | Use |
 | --- | --- |
@@ -69,6 +69,8 @@ Clean up:
 | `answerText: "s"` | Literal text plus Enter for a text prompt. |
 
 Out-of-range indexes return `no-such-option` with the current `prompt` attached. A semantic mode on `unknown` or the wrong kind returns `no-prompt` and sends nothing. When detection is unsure, use named keys.
+
+Survey-style (`gh`) text inputs may swallow the first Enter; semantic `answerText` already sends CR twice for them, while named-key users should re-send `enter` once if the prompt is unchanged after sending.
 
 ## 4. Key summary
 

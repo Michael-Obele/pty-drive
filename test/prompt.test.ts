@@ -352,6 +352,76 @@ describe("detectPrompt (clack ◆ active block)", () => {
   });
 });
 
+describe("survey ? prompts (gh repo create)", () => {
+  const ghSelect = [
+    "? What would you like to do?  [Use arrows to move, space to select, type to filter]",
+    "> Create a new repository on GitHub from scratch",
+    "  Clone an existing repository",
+  ];
+
+  test("answered select above live ? Input anchors last ? as text", () => {
+    const p = detectPrompt([
+      "? What would you like to do? Create a new repository on GitHub from scratch",
+      "? Repository name",
+    ]);
+    expect(p).toEqual({
+      kind: "text",
+      question: "Repository name",
+      options: [],
+      cursorIndex: null,
+      survey: true,
+    });
+    // Cursor evidence is trimmed away by lines(); detection must not need it.
+    expect(
+      detectPrompt(
+        [
+          "? What would you like to do? Create a new repository on GitHub from scratch",
+          "? Repository name",
+        ],
+        { row: 1, col: 0 },
+      ).kind,
+    ).toBe("text");
+  });
+
+  test("? select strips help suffix and reads > cursor plus indented options", () => {
+    const p = detectPrompt(ghSelect);
+    expect(p.kind).toBe("select");
+    expect(p.question).toBe("What would you like to do?");
+    expect(p.cursorIndex).toBe(0);
+    expect(p.survey).toBe(true);
+    expect(p.options).toEqual([
+      { index: 0, label: "Create a new repository on GitHub from scratch", selected: true },
+      { index: 1, label: "Clone an existing repository", selected: false },
+    ]);
+    expect(translateSemantic(p, { choose: 1 })).toEqual({ ok: true, bytes: DOWN + ENTER });
+
+    // Cursor marker on a later option line.
+    const moved = detectPrompt([
+      "? What would you like to do?",
+      "  Create a new repository on GitHub from scratch",
+      "> Clone an existing repository",
+    ]);
+    expect(moved.kind).toBe("select");
+    expect(moved.cursorIndex).toBe(1);
+    expect(moved.options.map((o) => o.label)).toEqual([
+      "Create a new repository on GitHub from scratch",
+      "Clone an existing repository",
+    ]);
+  });
+
+  test("? question with no > marker or with trailing output does not guess", () => {
+    expect(
+      detectPrompt(["? What next?", "Alpha", "  Beta"]).kind,
+    ).toBe("unknown");
+    expect(
+      detectPrompt(["step 1", "? all done", "still working"]).kind,
+    ).toBe("unknown");
+    expect(
+      detectPrompt(["? Overwrite file? [y/N]"]).kind,
+    ).toBe("confirm");
+  });
+});
+
 describe("translateSemantic", () => {
   const select: Prompt = {
     kind: "select",
@@ -416,6 +486,39 @@ describe("translateSemantic", () => {
 
   test("answerText → text + enter", () => {
     expect(translateSemantic(text, { answerText: "ada" })).toEqual({ ok: true, bytes: "ada" + ENTER });
+  });
+
+  test("survey text answerText sends double CR; non-survey and survey select stay single CR (FIX9)", () => {
+    const surveyText = detectPrompt([
+      "? What would you like to do? Create a new repository on GitHub from scratch",
+      "? Repository name",
+    ]);
+    expect(surveyText.kind).toBe("text");
+    expect(surveyText.survey).toBe(true);
+    expect(translateSemantic(surveyText, { answerText: "myrepo" })).toEqual({
+      ok: true,
+      bytes: "myrepo" + ENTER + ENTER,
+    });
+
+    const bashText = detectPrompt(["Name:", ""]);
+    expect(bashText.kind).toBe("text");
+    expect(bashText.survey).toBeUndefined();
+    expect(translateSemantic(bashText, { answerText: "ada" })).toEqual({
+      ok: true,
+      bytes: "ada" + ENTER,
+    });
+
+    const surveySelect = detectPrompt([
+      "? What would you like to do?  [Use arrows to move, space to select, type to filter]",
+      "> Create a new repository on GitHub from scratch",
+      "  Clone an existing repository",
+    ]);
+    expect(surveySelect.kind).toBe("select");
+    expect(surveySelect.survey).toBe(true);
+    expect(translateSemantic(surveySelect, { choose: 1 })).toEqual({
+      ok: true,
+      bytes: DOWN + ENTER,
+    });
   });
 
   test("unknown, mismatch, and field-count errors", () => {
