@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { loadConfig, SessionError, SessionManager } from "../src/pty";
+import { cwdHomeCandidates, loadConfig, resolveStartCwd, SessionError, SessionManager } from "../src/pty";
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
@@ -14,6 +14,8 @@ async function until(pred: () => boolean, timeoutMs = 5000, stepMs = 40): Promis
   }
   return pred();
 }
+
+const ORIGINAL_HOME = process.env.HOME;
 
 const managers: SessionManager[] = [];
 function mgr(config?: Partial<ConstructorParameters<typeof SessionManager>[0]>): SessionManager {
@@ -35,6 +37,8 @@ afterEach(async () => {
     }
   }
   managers.length = 0;
+  if (ORIGINAL_HOME === undefined) delete process.env.HOME;
+  else process.env.HOME = ORIGINAL_HOME;
 });
 
 async function screenText(m: SessionManager, id: string): Promise<string> {
@@ -552,5 +556,218 @@ describe("SessionManager", () => {
     expect(await until(() => m.rawTail(s.id, 4096).includes("second:"))).toBe(true);
     expect(m.rawTail(s.id, 4096)).not.toContain(secret);
     expect(m.rawTail(s.id, 4096)).toContain("*".repeat(secret.length));
+  });
+
+  test("23. DSR 6n query gets the xterm CPR reply forwarded into the PTY (FIX8)", async () => {
+    const m = mgr();
+    const s = m.start({
+      command: "bash",
+      // bash `read -n 20` waits for 20 chars/newline, not the IFS delimiter;
+      // `-d R` returns as soon as xterm's CPR reply terminator arrives.
+      args: ["-c", 'printf "\\033[6n"; IFS="R" read -r -d R resp; echo "RESP:$resp"'],
+    });
+    const ok = await until(() => /RESP:[^\r\n]*\[\d+;\d+/.test(m.rawTail(s.id, 4096)), 5000);
+    expect(ok).toBe(true);
+    expect(await until(() => s.screen.lines().join("\n").includes("RESP:"), 2000)).toBe(true);
+    await m.exitedPromise(s.id);
+    await m.kill(s.id, "KILL", 0);
+  });
+});
+
+function homeFixture(): { home: string; serverCwd: string; demo: string; cleanup: () => void } {
+  const home = mkdtempSync(join(tmpdir(), "pty-drive-home-"));
+  const serverCwd = mkdtempSync(join(tmpdir(), "pty-drive-server-"));
+  const demo = join(home, "Documents", "GitHub", "AI-Plans", ".scratch", "demo");
+  mkdirSync(demo, { recursive: true });
+  return {
+    home,
+    serverCwd,
+    demo,
+    cleanup: () => {
+      rmSync(home, { recursive: true, force: true });
+      rmSync(serverCwd, { recursive: true, force: true });
+    },
+  };
+}
+
+function catchBadCwd(fn: () => string): SessionError {
+  try {
+    fn();
+  } catch (e) {
+    if (e instanceof SessionError && e.code === "bad-cwd") return e;
+    throw e;
+  }
+  throw new Error("expected bad-cwd");
+}
+
+describe("resolveStartCwd", () => {
+  test("absolute existing path resolves to itself", () => {
+    const f = homeFixture();
+    try {
+      expect(resolveStartCwd(f.demo, f.serverCwd, [f.home])).toBe(f.demo);
+      expect(resolveStartCwd(undefined, f.serverCwd, [f.home])).toBe(f.serverCwd);
+      expect(resolveStartCwd("", f.serverCwd, [f.home])).toBe(f.serverCwd);
+    } finally {
+      f.cleanup();
+    }
+  });
+
+  test("absolute missing path keeps FIX4 bad-cwd wording", () => {
+    const f = homeFixture();
+    try {
+      const err = catchBadCwd(() =>
+        resolveStartCwd("/nonexistent-pty-drive-dir-xyz", f.serverCwd, [f.home]),
+      );
+      expect(err.message).toContain("/nonexistent-pty-drive-dir-xyz");
+      expect(err.message).toContain(`resolved against server cwd ${f.serverCwd}`);
+      expect(err.message).toContain("server filesystem");
+    } finally {
+      f.cleanup();
+    }
+  });
+
+  test("relative paths resolve via $HOME, Documents/GitHub, and direct repo children", () => {
+    const f = homeFixture();
+    try {
+      expect(
+        resolveStartCwd("Documents/GitHub/AI-Plans/.scratch/demo", f.serverCwd, [f.home]),
+      ).toBe(f.demo);
+      expect(resolveStartCwd("AI-Plans/.scratch/demo", f.serverCwd, [f.home])).toBe(f.demo);
+      expect(resolveStartCwd(".scratch/demo", f.serverCwd, [f.home])).toBe(f.demo);
+    } finally {
+      f.cleanup();
+    }
+  });
+
+  test("relative path two levels under Documents/GitHub resolves (tier 4b)", () => {
+    const f = homeFixture();
+    try {
+      const nested = join(f.home, "Documents", "GitHub", "org", "repo", "nested", "demo");
+      mkdirSync(nested, { recursive: true });
+      expect(resolveStartCwd("nested/demo", f.serverCwd, [f.home])).toBe(nested);
+    } finally {
+      f.cleanup();
+    }
+  });
+
+  test("serverCwd tier wins over $HOME fallbacks", () => {
+    const f = homeFixture();
+    try {
+      const primary = join(f.serverCwd, "AI-Plans", ".scratch", "demo");
+      mkdirSync(primary, { recursive: true });
+      expect(resolveStartCwd("AI-Plans/.scratch/demo", f.serverCwd, [f.home])).toBe(primary);
+    } finally {
+      f.cleanup();
+    }
+  });
+
+  test("multiple matches in one tier are ambiguous", () => {
+    const f = homeFixture();
+    try {
+      const a = join(f.home, "Documents", "GitHub", "aaa", "shared", "proj");
+      const b = join(f.home, "Documents", "GitHub", "bbb", "shared", "proj");
+      mkdirSync(a, { recursive: true });
+      mkdirSync(b, { recursive: true });
+      const err = catchBadCwd(() => resolveStartCwd("shared/proj", f.serverCwd, [f.home]));
+      expect(err.message).toContain("ambiguous");
+      expect(err.message).toContain(a);
+      expect(err.message).toContain(b);
+      expect(err.message).toContain("pass an absolute path");
+    } finally {
+      f.cleanup();
+    }
+  });
+
+  test("relative path nowhere in any tier fails with bad-cwd", () => {
+    const f = homeFixture();
+    try {
+      const err = catchBadCwd(() =>
+        resolveStartCwd("nonexistent-pty-drive-rel-xyz", f.serverCwd, [f.home]),
+      );
+      expect(err.message).toContain(join(f.serverCwd, "nonexistent-pty-drive-rel-xyz"));
+      expect(err.message).toContain("server filesystem");
+      expect(err.message).toContain("$HOME");
+      expect(err.message).toContain(f.home);
+      expect(err.message).not.toContain("ambiguous");
+    } finally {
+      f.cleanup();
+    }
+  });
+
+  test("later homes are tried when earlier ones do not exist or lack the path (FIX10)", () => {
+    const f = homeFixture();
+    try {
+      expect(
+        resolveStartCwd(".scratch/demo", f.serverCwd, ["/nonexistent-home-xyz", f.home]),
+      ).toBe(f.demo);
+    } finally {
+      f.cleanup();
+    }
+  });
+
+  test("tier-major order across homes: tier 2 wins before tier 3 of an earlier home (FIX10)", () => {
+    const f = homeFixture();
+    const otherHome = mkdtempSync(join(tmpdir(), "pty-drive-other-home-"));
+    try {
+      const earlyTier3 = join(f.home, "Documents", "GitHub", ".scratch", "demo");
+      mkdirSync(earlyTier3, { recursive: true });
+      const laterTier2 = join(otherHome, ".scratch", "demo");
+      mkdirSync(laterTier2, { recursive: true });
+      expect(resolveStartCwd(".scratch/demo", f.serverCwd, [f.home, otherHome])).toBe(
+        laterTier2,
+      );
+    } finally {
+      rmSync(otherHome, { recursive: true, force: true });
+      f.cleanup();
+    }
+  });
+
+  test("multiple matches across homes in one tier are ambiguous (FIX10)", () => {
+    const f = homeFixture();
+    const otherHome = mkdtempSync(join(tmpdir(), "pty-drive-ambig-home-"));
+    try {
+      const second = join(otherHome, "Documents", "GitHub", "AAA", ".scratch", "demo");
+      mkdirSync(second, { recursive: true });
+      const err = catchBadCwd(() =>
+        resolveStartCwd(".scratch/demo", f.serverCwd, [f.home, otherHome]),
+      );
+      expect(err.message).toContain("ambiguous");
+      expect(err.message).toContain(f.demo);
+      expect(err.message).toContain(second);
+    } finally {
+      rmSync(otherHome, { recursive: true, force: true });
+      f.cleanup();
+    }
+  });
+
+  test("cwdHomeCandidates returns unique existing directories with live HOME first (FIX10)", () => {
+    const f = homeFixture();
+    process.env.HOME = f.home;
+    try {
+      const candidates = cwdHomeCandidates();
+      expect(candidates[0]).toBe(f.home);
+      expect(new Set(candidates).size).toBe(candidates.length);
+      for (const c of candidates) {
+        expect(statSync(c).isDirectory()).toBe(true);
+      }
+      expect(candidates).not.toContain("/nonexistent-home-xyz");
+      expect(candidates.join(", ")).toContain(f.home);
+    } finally {
+      f.cleanup();
+    }
+  });
+
+  test("start() resolves workspace-relative cwd against $HOME", async () => {
+    const f = homeFixture();
+    process.env.HOME = f.home;
+    try {
+      const m = mgr();
+      const s = m.start({ command: "pwd", cwd: ".scratch/demo" });
+      expect(s.cwd).toBe(f.demo);
+      await m.exitedPromise(s.id);
+      await m.kill(s.id, "KILL", 0);
+    } finally {
+      f.cleanup();
+    }
   });
 });

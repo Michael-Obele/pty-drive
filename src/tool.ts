@@ -127,7 +127,7 @@ const FIELD_HINTS: Partial<Record<(typeof REGISTERED_FIELDS)[number], string>> =
   action: "One of: start, send, read, wait_for, resize, kill, list",
   command: "start: non-empty executable name (no NUL)",
   args: "start: up to 128 strings (no NUL)",
-  cwd: "start: directory on the server filesystem (inside the container when using Docker HTTP)",
+  cwd: "start: directory on the server filesystem (inside the container when using Docker HTTP); relative paths also resolve under $HOME and $HOME/Documents/GitHub when unambiguous",
   env: "start: object of up to 64 env vars (no NUL values)",
   cols: "20..500 (start/resize)",
   rows: "5..200 (start/resize)",

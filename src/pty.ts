@@ -1,5 +1,6 @@
-import { statSync } from "node:fs";
-import { resolve } from "node:path";
+import { readdirSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { isAbsolute, join, normalize } from "node:path";
 import { ScreenModel } from "./screen";
 
 export interface ManagerConfig {
@@ -63,6 +64,104 @@ export class SessionError extends Error {
     this.name = "SessionError";
     this.code = code;
   }
+}
+
+function isDirectory(path: string): boolean {
+  try {
+    return statSync(path).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/** Readable immediate child directories only; unreadable/non-dir entries are skipped. */
+function childDirs(path: string): string[] {
+  try {
+    return readdirSync(path, { withFileTypes: true })
+      .filter((e) => e.isDirectory() || (e.isSymbolicLink() && isDirectory(join(path, e.name))))
+      .map((e) => e.name)
+      .sort();
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Candidate home directories for relative cwd fallbacks. `homedir()` is cached
+ * at process start under Bun, so prefer the live $HOME; include the conventional
+ * host home mount point too when Docker runs with /home/node bind-mounted.
+ * Only existing directories are returned, deduped in priority order.
+ */
+export function cwdHomeCandidates(): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const candidate of [process.env.HOME, homedir(), "/home/node"]) {
+    if (!candidate || seen.has(candidate)) continue;
+    seen.add(candidate);
+    if (isDirectory(candidate)) out.push(candidate);
+  }
+  return out;
+}
+
+/**
+ * Resolve a start cwd. Absolute paths resolve as before; relative paths try the
+ * server cwd first, then bounded fallbacks under each candidate home so
+ * workspace-relative paths work when the server runs in Docker with the home
+ * directory mounted. Tiers run in priority order across all homes (all homes at
+ * tier 2 before tier 3, etc.); multiple matches in one tier are ambiguous.
+ */
+export function resolveStartCwd(
+  input: string | undefined,
+  serverCwd: string,
+  homes: readonly string[],
+): string {
+  if (input === undefined || input === "") return serverCwd;
+
+  if (isAbsolute(input)) {
+    const cwd = normalize(input);
+    if (isDirectory(cwd)) return cwd;
+    throw new SessionError(
+      "bad-cwd",
+      `bad cwd: ${cwd} (resolved against server cwd ${serverCwd}; cwd paths are on the server filesystem, e.g. inside the Docker container)`,
+    );
+  }
+
+  const githubDirs = homes.map((h) => join(h, "Documents", "GitHub"));
+  const topDirs: string[] = [];
+  const nestedDirs: string[] = [];
+  for (const github of githubDirs) {
+    const top = childDirs(github);
+    for (const d1 of top) {
+      topDirs.push(join(github, d1));
+      for (const d2 of childDirs(join(github, d1))) {
+        nestedDirs.push(join(github, d1, d2));
+      }
+    }
+  }
+  // Each tier has candidate paths in priority order; tier 1 wins if it matches.
+  const tiers: string[][] = [
+    [join(serverCwd, input)],
+    homes.map((h) => join(h, input)),
+    githubDirs.map((g) => join(g, input)),
+    topDirs.map((d) => join(d, input)),
+    nestedDirs.map((p) => join(p, input)),
+  ];
+
+  for (const tier of tiers) {
+    const matches = tier.filter(isDirectory);
+    if (matches.length === 1) return matches[0];
+    if (matches.length > 1) {
+      throw new SessionError(
+        "bad-cwd",
+        `ambiguous cwd: ${input} matches multiple directories: ${matches.join(", ")}; pass an absolute path`,
+      );
+    }
+  }
+
+  throw new SessionError(
+    "bad-cwd",
+    `bad cwd: ${tiers[0][0]} (resolved against server cwd ${serverCwd}; cwd paths are on the server filesystem, e.g. inside the Docker container; also tried $HOME fallbacks under ${homes.join(", ")})`,
+  );
 }
 
 export type SessionState = "starting" | "running" | "idle" | "exited" | "killed";
@@ -141,16 +240,7 @@ export class SessionManager {
 
   start(input: StartInput): Session {
     const serverCwd = process.cwd();
-    const cwd = input.cwd ? resolve(serverCwd, input.cwd) : serverCwd;
-    try {
-      const st = statSync(cwd);
-      if (!st.isDirectory()) throw new Error("not a directory");
-    } catch {
-      throw new SessionError(
-        "bad-cwd",
-        `bad cwd: ${cwd} (resolved against server cwd ${serverCwd}; cwd paths are on the server filesystem, e.g. inside the Docker container)`,
-      );
-    }
+    const cwd = resolveStartCwd(input.cwd, serverCwd, cwdHomeCandidates());
 
     if (this.sessions.size >= this.config.maxSessions) {
       throw new SessionError("at-capacity", `at capacity: ${this.config.maxSessions}`);
@@ -271,6 +361,15 @@ export class SessionManager {
     }
 
     session._proc = proc;
+    // Terminal-emitted protocol replies (DSR/CPR, etc.) go straight to the PTY,
+    // bypassing the send queue so they never block behind queued user input.
+    session.screen.onTerminalData = (data) => {
+      try {
+        proc.terminal?.write(data);
+      } catch {
+        // terminal already closed/EOF; ignore
+      }
+    };
     session._exitPromise = proc.exited.then((code) => {
       session.exited = true;
       session.exitCode = code;

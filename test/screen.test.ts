@@ -132,4 +132,24 @@ describe("ScreenModel", () => {
     await s.feed("");
     expect(s.pending).toBe(0);
   });
+
+  test("onTerminalData is null by default and emits the CPR reply for DSR 6n (FIX8)", async () => {
+    const plain = new ScreenModel(80, 24);
+    expect(plain.onTerminalData).toBeNull();
+    await plain.feed("ordinary text output");
+    expect(plain.lines()).toEqual(["ordinary text output"]);
+
+    const s = new ScreenModel(80, 24);
+    await s.feed("hello");
+    const replies: string[] = [];
+    s.onTerminalData = (d) => replies.push(d);
+    await s.feed("\x1b[6n");
+    await s.feed("");
+    const deadline = Date.now() + 1000;
+    while (replies.length === 0 && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    expect(replies).toHaveLength(1);
+    expect(replies[0]).toMatch(/^\x1b\[1;6R$/);
+  });
 });

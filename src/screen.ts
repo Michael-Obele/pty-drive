@@ -12,6 +12,8 @@ export class ScreenModel {
   private _cols: number;
   private _rows: number;
   private pendingBytes = 0;
+  /** Hook for terminal-emitted replies (e.g. DSR/CPR) to forward to the PTY. */
+  onTerminalData: ((data: string) => void) | null = null;
 
   constructor(cols: number, rows: number) {
     this._cols = Math.max(1, Math.floor(cols));
@@ -33,7 +35,15 @@ export class ScreenModel {
   }
 
   private create(cols: number, rows: number): Terminal {
-    return new Terminal({ cols, rows, allowProposedApi: true, scrollback: SCROLLBACK_LINES });
+    const term = new Terminal({ cols, rows, allowProposedApi: true, scrollback: SCROLLBACK_LINES });
+    term.onData((d) => {
+      try {
+        this.onTerminalData?.(d);
+      } catch {
+        // terminal-emitted data never breaks the screen model
+      }
+    });
+    return term;
   }
 
   private write(text: string): Promise<void> {
