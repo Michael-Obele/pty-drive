@@ -1,0 +1,33 @@
+{
+  "name": "pty-drive",
+  "version": "0.1.0",
+  "description": "MCP server that lets agents drive interactive CLIs through a real PTY.",
+  "type": "module",
+  "license": "MIT",
+  "bin": {
+    "pty-drive": "./src/index.ts"
+  },
+  "main": "./src/index.ts",
+  "files": [
+    "src",
+    "SKILL.md",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "bun test",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@tmcp/adapter-valibot": "^0.1.7",
+    "@tmcp/transport-http": "^0.9.3",
+    "@tmcp/transport-stdio": "^0.5.2",
+    "tmcp": "^1.20.1",
+    "valibot": "^1.6.0",
+    "@xterm/headless": "^6.0.0"
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "typescript": "^5.7.0"
+  }
+}
