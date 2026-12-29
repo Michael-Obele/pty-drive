@@ -86,6 +86,8 @@ Why these flags: the image binds `HOST=0.0.0.0` inside the container, and pty-dr
 - `-v "$HOME:$HOME"` mounts your home directory at the **same path**. Every project under your home works transparently: start sessions with the exact host path (for example `/home/node/Documents/GitHub/my-app`) and files created or edited appear on the host immediately.
 - `-v /:/host` mounts the whole host root at `/host`, for anything outside your home: `/host/tmp/...`, `/host/etc/...`, `/opt/...`. (Host `/tmp` itself cannot be mounted at the same path under Docker Desktop, which only shares configured paths; use `/host/tmp` instead, or add `/tmp` in Docker Desktop → Preferences → Resources → File Sharing.)
 
+Relative `cwd` values also resolve against your home directory and `~/Documents/GitHub` (including a unique suffix match like `.scratch/my-app` under a repo there); ambiguous matches return an error listing candidates instead of guessing.
+
 One warning that matters: with these mounts the token is full read/write access to your filesystem for anyone who holds it. That is the point of the setup, so keep the loopback-only publish above, use a long random token, and never port-forward 7331 to a public interface.
 
 By default, files a session creates live inside the container and vanish when the container is removed. `cwd` and default paths are resolved on the server filesystem — inside the container for Docker HTTP — so host paths will not exist there. To work on host files, mount a workspace when starting the container:

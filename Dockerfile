@@ -1,7 +1,7 @@
 FROM oven/bun:1
 
-# git is needed by common CLI installers (e.g. shadcn/volta/nvm add-ons).
-RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/*
+# git is needed by common CLI installers (e.g. shadcn/volta/nvm add-ons); procps provides ps for debugging.
+RUN apt-get update && apt-get install -y --no-install-recommends git procps && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 
