@@ -1,0 +1,24 @@
+services:
+  pty-drive:
+    build: .
+    # HOST=0.0.0.0 requires PTY_DRIVE_TOKEN; never publish this port on a public interface.
+    environment:
+      HOST: 0.0.0.0
+      PORT: 7331
+      PTY_DRIVE_TOKEN: ${PTY_DRIVE_TOKEN:?PTY_DRIVE_TOKEN is required}
+    ports:
+      - "127.0.0.1:7331:7331"
+    # To work on host files, uncomment these two lines and start sessions with cwd: "/workspace".
+    # The container runs as user bun (uid 1000); mind file ownership on the host.
+    # volumes:
+    #   - ./workspace:/workspace
+    healthcheck:
+      test:
+        - CMD
+        - bun
+        - -e
+        - "fetch('http://127.0.0.1:'+(process.env.PORT||7331)+'/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
