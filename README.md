@@ -74,10 +74,19 @@ Every snippet below writes `your-token` where your generated token goes. Never p
 docker run -d --name pty-drive --restart unless-stopped \
   -e PTY_DRIVE_TOKEN=your-token \
   -p 127.0.0.1:7331:7331 \
+  -v "$HOME:$HOME" \
+  -v /:/host \
   pty-drive:local
 ```
 
-Why these flags: the image binds `HOST=0.0.0.0` inside the container, and pty-drive refuses to start a non-loopback bind without a token (step 2 is required, not optional). Publishing the port as `127.0.0.1:7331:7331` exposes it on your machine's loopback only, so nothing else on your network can reach it.
+Why these flags: the image binds `HOST=0.0.0.0` inside the container, and pty-drive refuses to start a non-loopback bind without a token (step 2 is required, not optional). Publishing the port as `127.0.0.1:7331:7331` exposes it on your machine's loopback only, so nothing else on your network can reach it. The two `-v` mounts are explained next. First start can take a couple of minutes under Docker Desktop while it shares the filesystem.
+
+**Work anywhere on your system.** A container has its own filesystem by default: host paths do not exist inside it, and starting a session with a host `cwd` fails with `bad-cwd`. The mounts above fix that with no restrictions:
+
+- `-v "$HOME:$HOME"` mounts your home directory at the **same path**. Every project under your home works transparently: start sessions with the exact host path (for example `/home/node/Documents/GitHub/my-app`) and files created or edited appear on the host immediately.
+- `-v /:/host` mounts the whole host root at `/host`, for anything outside your home: `/host/tmp/...`, `/host/etc/...`, `/opt/...`. (Host `/tmp` itself cannot be mounted at the same path under Docker Desktop, which only shares configured paths; use `/host/tmp` instead, or add `/tmp` in Docker Desktop → Preferences → Resources → File Sharing.)
+
+One warning that matters: with these mounts the token is full read/write access to your filesystem for anyone who holds it. That is the point of the setup, so keep the loopback-only publish above, use a long random token, and never port-forward 7331 to a public interface.
 
 By default, files a session creates live inside the container and vanish when the container is removed. `cwd` and default paths are resolved on the server filesystem — inside the container for Docker HTTP — so host paths will not exist there. To work on host files, mount a workspace when starting the container:
 

@@ -8,10 +8,16 @@ services:
       PTY_DRIVE_TOKEN: ${PTY_DRIVE_TOKEN:?PTY_DRIVE_TOKEN is required}
     ports:
       - "127.0.0.1:7331:7331"
-    # To work on host files, uncomment these two lines and start sessions with cwd: "/workspace".
+    # Host filesystem access so sessions can work anywhere on your system:
+    # your home directory at the same path (projects work transparently, e.g.
+    # cwd /home/node/project) and the whole host root at /host (e.g. /host/tmp).
+    # Change both sides of the home mount if your home directory differs.
+    # WARNING: anyone holding the token can then read/write your whole filesystem.
     # The container runs as user bun (uid 1000); mind file ownership on the host.
-    # volumes:
-    #   - ./workspace:/workspace
+    # First start with the root mount can take a couple of minutes under Docker Desktop.
+    volumes:
+      - /home/node:/home/node
+      - /:/host
     healthcheck:
       test:
         - CMD
